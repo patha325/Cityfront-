@@ -31,3 +31,6 @@ jobs:
 
       - name: Test build-to-defense campaign
         run: timeout 60s godot --headless --path . --script res://tests/test_siege.gd
+
+      - name: Test industrial depot and supply routes
+        run: timeout 60s godot --headless --path . --script res://tests/test_supply.gd

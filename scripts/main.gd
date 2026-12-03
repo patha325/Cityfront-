@@ -8,6 +8,9 @@ const CARDINALS := [Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i.UP]
 const NO_CELL := Vector2i(-1, -1)
 const MAX_WAVES := 5
 const REBUILD_SECONDS := 20.0
+const DEPOT_CAPTURE_SECONDS := 2.0
+const DEPOT_STEEL_PER_TICK := 3.0
+const DEPOT_CASH_PER_TICK := 5.0
 const INITIAL_RESOURCES := {"cash": 900.0, "steel": 120.0, "population": 35, "city_hp": 100.0}
 const BRIEFING := "Build a power plant and factory, then prepare defenses and start Wave 1."
 const BUILDING_COLORS := {
@@ -43,6 +46,10 @@ var wave := 0
 var game_over := false
 var waves_cleared := 0
 var economy_ticks := 0
+var depot_cell := NO_CELL
+var depot_owned := false
+var depot_progress := 0.0
+var depot_route_live := false
 var message := BRIEFING
 var rng := RandomNumberGenerator.new()
 var file_dialog: FileDialog
@@ -73,6 +80,7 @@ func _reset_city() -> void:
 	_add_building(Vector2i(7, 8), "hq", false)
 	_add_building(Vector2i(8, 8), "residential", false)
 	roads[_key(Vector2i(9, 8))] = true
+	depot_cell = Vector2i(13, 8)
 	message = BRIEFING
 	_refresh_hud()
 	queue_redraw()
@@ -94,6 +102,10 @@ func _clear_session() -> void:
 	wave = 0
 	waves_cleared = 0
 	economy_ticks = 0
+	depot_cell = NO_CELL
+	depot_owned = false
+	depot_progress = 0.0
+	depot_route_live = false
 	game_over = false
 	if is_instance_valid(mode_button):
 		mode_button.text = "RTS Mode"
@@ -118,6 +130,7 @@ func _process(delta: float) -> void:
 	_update_units(delta)
 	if not game_over:
 		_update_turrets(delta)
+		_update_depot_capture(delta)
 		if wave > waves_cleared and _count_team("enemy") == 0:
 			_clear_wave()
 	_refresh_hud()
@@ -152,6 +165,8 @@ func _draw() -> void:
 				draw_line(rect.position + Vector2(7, CELL / 2), rect.position + Vector2(CELL - 7, CELL / 2), Color("d6d0a5"), 2.0)
 			if buildings.has(key):
 				_draw_building(rect, buildings[key])
+			if tile == depot_cell:
+				_draw_depot(rect)
 	for unit in units:
 		_draw_unit(unit)
 	if selected_unit_id >= 0:
@@ -168,10 +183,23 @@ func _draw() -> void:
 				if not route.is_empty():
 					draw_circle(from, 3.0, Color("f4df9d"))
 	draw_rect(map_rect, Color("99b5a9"), false, 2.0)
+	if depot_cell != NO_CELL:
+		var depot_text := "Depot: hold D with a tank"
+		if depot_owned:
+			depot_text = "Depot: route open (+$5, +3 steel/s)" if depot_route_live else "Depot: connect/clear road to HQ"
+		draw_string(ThemeDB.fallback_font, Vector2(510, 124), depot_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("d9d3a7"))
 	if mode == "battle":
 		draw_string(ThemeDB.fallback_font, Vector2(24, 124), "RTS COMMAND: select a tank, then right-click to move", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("f1d991"))
 	else:
 		draw_string(ThemeDB.fallback_font, Vector2(24, 124), "CITY BUILDER: choose a tool above and click a tile", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("b7d9c7"))
+
+
+func _draw_depot(rect: Rect2) -> void:
+	var color := Color("7ed4b0") if depot_route_live else (Color("eac16e") if depot_owned else Color("b8a8ca"))
+	var center := rect.get_center()
+	draw_rect(rect.grow(-3), color, false, 2.0)
+	draw_circle(center, 9.0, color)
+	draw_string(ThemeDB.fallback_font, center + Vector2(-4, 4), "D", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("172025"))
 
 
 func _draw_building(rect: Rect2, building: Dictionary) -> void:
@@ -307,6 +335,10 @@ func _place(cell: Vector2i, kind: String) -> void:
 	if kind == "bulldoze":
 		_bulldoze(cell)
 		return
+	if cell == depot_cell:
+		message = "The depot tile is reserved. Connect a road beside it."
+		_refresh_hud()
+		return
 	if kind == "road":
 		if roads.has(_key(cell)) or buildings.has(_key(cell)):
 			return
@@ -370,8 +402,66 @@ func _power_demand() -> int:
 	return _count_buildings("industrial") * 3 + _count_buildings("barracks") * 2 + _count_buildings("turret")
 
 
+func _update_depot_capture(delta: float) -> void:
+	if depot_cell == NO_CELL:
+		return
+	var friendly_here := false
+	var enemy_here := false
+	for unit in units:
+		if float(unit["hp"]) > 0.0 and _mouse_to_cell(unit["position"]) == depot_cell:
+			friendly_here = friendly_here or unit["team"] == "blue"
+			enemy_here = enemy_here or unit["team"] == "enemy"
+	if (friendly_here and enemy_here) or (not friendly_here and not enemy_here):
+		depot_progress = 0.0
+		return
+	if friendly_here == depot_owned:
+		depot_progress = 0.0
+		return
+	depot_progress += delta
+	if depot_progress + 0.00001 >= DEPOT_CAPTURE_SECONDS:
+		depot_owned = friendly_here
+		depot_progress = 0.0
+		depot_route_live = _depot_has_supply()
+		message = "Industrial depot captured." if friendly_here else "Industrial depot lost."
+
+
+func _depot_has_supply() -> bool:
+	if not depot_owned or depot_cell == NO_CELL:
+		return false
+	var blocked: Dictionary = {}
+	for unit in units:
+		if unit["team"] == "enemy" and float(unit["hp"]) > 0.0:
+			blocked[_key(_mouse_to_cell(unit["position"]))] = true
+	if blocked.has(_key(depot_cell)):
+		return false
+	var hq := _mouse_to_cell(_hq_position())
+	var seen: Dictionary = {_key(hq): true}
+	var open: Array[Vector2i] = [hq]
+	var cursor := 0
+	while cursor < open.size():
+		var tile := open[cursor]
+		cursor += 1
+		for offset in CARDINALS:
+			var neighbor: Vector2i = tile + offset
+			var key := _key(neighbor)
+			if seen.has(key) or blocked.has(key):
+				continue
+			if neighbor == depot_cell:
+				if tile != hq:
+					return true
+				continue
+			if roads.has(key) and _can_enter(neighbor):
+				seen[key] = true
+				open.append(neighbor)
+	return false
+
+
 func _economy_tick() -> void:
 	economy_ticks += 1
+	depot_route_live = _depot_has_supply()
+	if depot_route_live:
+		resources["cash"] = float(resources["cash"]) + DEPOT_CASH_PER_TICK
+		resources["steel"] = float(resources["steel"]) + DEPOT_STEEL_PER_TICK
 	var houses := _count_buildings("residential")
 	var plants := _count_buildings("power")
 	var factories := _count_buildings("industrial")
@@ -746,6 +836,9 @@ func _save_city(path: String) -> void:
 			"economyTicks": economy_ticks
 		}
 	}
+	if depot_cell != NO_CELL:
+		state["depot"] = {"x": depot_cell.x, "y": depot_cell.y, "owned": depot_owned}
+	# Keep schema 2 shared layout fields stable; depot metadata is optional.
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		message = "Could not write city file: %s" % error_string(FileAccess.get_open_error())
@@ -810,6 +903,14 @@ func _load_city(path: String) -> void:
 		wave_accumulator = clampf(float(siege.get("rebuildElapsed", 0.0)), 0.0, REBUILD_SECONDS)
 		economy_ticks = maxi(0, int(siege.get("economyTicks", 0)))
 	_ensure_headquarters()
+	var depot = data.get("depot")
+	if int(data["schemaVersion"]) == 2 and depot is Dictionary:
+		if typeof(depot.get("x")) in [TYPE_FLOAT, TYPE_INT] and typeof(depot.get("y")) in [TYPE_FLOAT, TYPE_INT]:
+			var loaded_cell := Vector2i(int(depot["x"]), int(depot["y"]))
+			if _inside_map(loaded_cell) and not buildings.has(_key(loaded_cell)):
+				depot_cell = loaded_cell
+				depot_owned = depot.get("owned", false) == true
+				depot_route_live = _depot_has_supply()
 	message = "Loaded city layout: %s" % city_name
 	if float(resources["city_hp"]) <= 0.0:
 		resources["city_hp"] = 0.0

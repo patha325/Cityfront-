@@ -13,6 +13,7 @@ The browser mockup remains at [`prototype/index.html`](prototype/index.html). It
 - 32×20 top-down city grid, with support for loading earlier 24×18 browser layouts
 - Build roads, homes, factories, power plants, barracks, and turrets around a headquarters
 - Cash, population, steel production, power supply and demand, and automatic tank production
+- Optional industrial depot objective: occupy the marked D tile with a tank and keep a road corridor to headquarters open
 - RTS mode with tank selection, visible move routes, and automatic replanning around buildings
 - Five sequential raid waves, powered defenses, victory/defeat, and a fresh-city restart; raids route around obstacles and can breach walls
 - Save/load JSON that preserves city layout, economy, units, and wave progress
@@ -29,9 +30,13 @@ The browser mockup remains at [`prototype/index.html`](prototype/index.html). It
 - **New City** asks before resetting the layout and campaign
 - **R**, **1–5**, and **X** select road, homes, factory, power, barracks, turret, and bulldoze tools
 
+## Industrial depot
+
+On a new city, switch to RTS mode and move a tank onto the **D** tile. Two uninterrupted seconds of uncontested occupation capture it; a friendly tank may leave afterward. Lay a continuous cardinal road from a neighbor of headquarters to a neighbor of the depot. When controlled and connected, the site supplies **$5 and 3 steel per simulation second** on top of normal production. Buildings on the corridor or raiders occupying it cut that route; a second route can carry supplies instead. Raiders on the depot itself block income and can take it if left unopposed. The standard five-wave victory is still possible without using the depot.
+
 ## Shared city file
 
-Schema version 2 contains `cityId`, `name`, `width`, `height`, `roads`, `buildings`, `units`, `resources`, and `wave`. New saves optionally include a `siege` object tracking how many waves are cleared, rebuild time, and the economy tick count. Old v2 saves and v1 browser layouts still load. Coordinates and object state are serialized independently of rendering, so a future 3D renderer can read the same city model.
+Schema version 2 contains `cityId`, `name`, `width`, `height`, `roads`, `buildings`, `units`, `resources`, and `wave`. New saves optionally include a `siege` object tracking how many waves are cleared, rebuild time, and the economy tick count. A new city also saves an optional `depot` coordinate and ownership flag; routes are recalculated and partial capture starts over. Old v2 saves and v1 browser layouts still load without adding a site. Coordinates and object state are serialized independently of rendering, so a future 3D renderer can read the same city model.
 
 ## Checks
 
@@ -40,10 +45,11 @@ Run the headless navigation regression suite from the repository root:
 ```sh
 godot --headless --path . --script res://tests/test_navigation.gd
 godot --headless --path . --script res://tests/test_siege.gd
+godot --headless --path . --script res://tests/test_supply.gd
 ```
 
 Routing uses four-directional grid movement. Buildings block movement; roads and empty tiles are traversable. Units do not block each other. Routes are recalculated as buildings are placed or demolished. The shared save format is unchanged.
 
 ## Next milestones
 
-Tune early-game pacing against collected playtimes, then add a capturable industrial site with a defended supply route to make placement and movement matter. Add 3D rendering only once the shared map format and 2D loop are stable. The browser isometric view is still a visual mockup, not a full 3D renderer. Flight mode remains a later expansion.
+Tune early-game pacing and depot payoff across alternative build orders and several raid seeds. Add 3D rendering only once the shared map format and 2D loop are stable. The browser isometric view is still a visual mockup, not a full 3D renderer. Flight mode remains a later expansion.
