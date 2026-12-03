@@ -25,14 +25,14 @@ The browser mockup remains at [`prototype/index.html`](prototype/index.html). It
 - Right-click a tile in City Builder mode to demolish it
 - **Tab** switches between City Builder and RTS modes
 - In RTS mode, left-click a friendly tank and right-click an open tile to give it a move order
-- **Space** deploys a tank from a barracks if resources allow
-- **Start Raid** begins the first wave when you are ready. Each clear before the finale awards $80 and 25 steel and opens a 20-second rebuild window. Press **Start Raid** during that window to advance early.
+- **Space** requests an extra tank. A powered barracks also produces tanks automatically when there is a clear exit and $90, 55 steel, and 3 population are available per tank.
+- **Start Wave 1** begins the first wave when you are ready. There is no opening timer or mandatory build order. The HUD recommends a power plant, a factory, and four powered turrets as a starting defense. Each clear before the finale awards $80 and 25 steel and opens a 20-second rebuild window. Press **Start Wave** during that window to advance early.
 - **New City** asks before resetting the layout and campaign
 - **R**, **1–5**, and **X** select road, homes, factory, power, barracks, turret, and bulldoze tools
 
 ## Industrial depot
 
-On a new city, switch to RTS mode and move a tank onto the **D** tile. Two uninterrupted seconds of uncontested occupation capture it; a friendly tank may leave afterward. Lay a continuous cardinal road from a neighbor of headquarters to a neighbor of the depot. When controlled and connected, the site supplies **$5 and 3 steel per simulation second** on top of normal production. Buildings on the corridor or raiders occupying it cut that route; a second route can carry supplies instead. Raiders on the depot itself block income and can take it if left unopposed. The standard five-wave victory is still possible without using the depot.
+On a new city, switch to RTS mode and move a tank onto the **D** tile. Two uninterrupted seconds of uncontested occupation capture it; a friendly tank may leave afterward. Lay a continuous cardinal road from a neighbor of headquarters to a neighbor of the depot. When controlled and connected, the site supplies **$5 and 3 steel per simulation second** on top of normal production. Buildings on the corridor or raiders occupying it cut that route; a second route can carry supplies instead. Raiders on the depot itself block income and can take it if left unopposed. The standard five-wave victory is still possible without using the depot. The HUD explains capture progress, missing connection, active supply, and interruptions.
 
 ## Shared city file
 
@@ -46,7 +46,10 @@ Run the headless navigation regression suite from the repository root:
 godot --headless --path . --script res://tests/test_navigation.gd
 godot --headless --path . --script res://tests/test_siege.gd
 godot --headless --path . --script res://tests/test_supply.gd
+godot --headless --path . --script res://tests/test_hud.gd
 ```
+
+For a native visual smoke on a machine with a graphical session, omit `--headless` from the HUD command. Set `CITYFRONT_SCREENSHOTS` to an existing directory to save three rendered onboarding states. The headless test still sends viewport mouse events through the real controls and checks layout bounds.
 
 Routing uses four-directional grid movement. Buildings block movement; roads and empty tiles are traversable. Units do not block each other. Routes are recalculated as buildings are placed or demolished. The shared save format is unchanged.
 

@@ -1,7 +1,8 @@
 extends Node2D
 
 const CELL := 32
-const MAP_ORIGIN := Vector2(20, 132)
+const MAP_ORIGIN := Vector2(20, 176)
+const SAVED_UNIT_ORIGIN := Vector2(20, 132)
 const DEFAULT_WIDTH := 32
 const DEFAULT_HEIGHT := 20
 const CARDINALS := [Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i.UP]
@@ -12,7 +13,16 @@ const DEPOT_CAPTURE_SECONDS := 2.0
 const DEPOT_STEEL_PER_TICK := 3.0
 const DEPOT_CASH_PER_TICK := 5.0
 const INITIAL_RESOURCES := {"cash": 900.0, "steel": 120.0, "population": 35, "city_hp": 100.0}
-const BRIEFING := "Build a power plant and factory, then prepare defenses and start Wave 1."
+const BRIEFING := "Choose a build tool, then click a map tile. Hover over tools for costs and details."
+const TOOL_HELP := {
+	"road": "Connect headquarters to the industrial depot.",
+	"residential": "Adds room for 12 more residents.",
+	"industrial": "Produces 2 steel/s when powered and staffed.",
+	"power": "Supplies 12 power for factories and defenses.",
+	"barracks": "Automatically builds tanks while powered and affordable. Space requests an extra tank. Each costs $90, 55 steel and 3 population.",
+	"turret": "Automatically defends nearby tiles while powered.",
+	"bulldoze": "Clears a road or building, except headquarters."
+}
 const BUILDING_COLORS := {
 	"hq": Color("d9bd78"), "residential": Color("73af80"),
 	"industrial": Color("bd805e"), "civic": Color("d9bd78"), "power": Color("7191bd"),
@@ -50,10 +60,15 @@ var depot_cell := NO_CELL
 var depot_owned := false
 var depot_progress := 0.0
 var depot_route_live := false
+var depot_road_present := false
+var depot_enemy_present := false
+var depot_friendly_present := false
 var message := BRIEFING
 var rng := RandomNumberGenerator.new()
 var file_dialog: FileDialog
 var status_label: Label
+var phase_label: Label
+var depot_label: Label
 var resource_label: Label
 var mode_button: Button
 var raid_button: Button
@@ -106,6 +121,9 @@ func _clear_session() -> void:
 	depot_owned = false
 	depot_progress = 0.0
 	depot_route_live = false
+	depot_road_present = false
+	depot_enemy_present = false
+	depot_friendly_present = false
 	game_over = false
 	if is_instance_valid(mode_button):
 		mode_button.text = "RTS Mode"
@@ -183,15 +201,11 @@ func _draw() -> void:
 				if not route.is_empty():
 					draw_circle(from, 3.0, Color("f4df9d"))
 	draw_rect(map_rect, Color("99b5a9"), false, 2.0)
-	if depot_cell != NO_CELL:
-		var depot_text := "Depot: hold D with a tank"
-		if depot_owned:
-			depot_text = "Depot: route open (+$5, +3 steel/s)" if depot_route_live else "Depot: connect/clear road to HQ"
-		draw_string(ThemeDB.fallback_font, Vector2(510, 124), depot_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("d9d3a7"))
+
 	if mode == "battle":
-		draw_string(ThemeDB.fallback_font, Vector2(24, 124), "RTS COMMAND: select a tank, then right-click to move", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("f1d991"))
+		draw_string(ThemeDB.fallback_font, Vector2(24, 168), "RTS COMMAND: select a tank, then right-click to move", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("f1d991"))
 	else:
-		draw_string(ThemeDB.fallback_font, Vector2(24, 124), "CITY BUILDER: choose a tool above and click a tile", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("b7d9c7"))
+		draw_string(ThemeDB.fallback_font, Vector2(24, 168), "CITY BUILDER: choose a tool above and click a tile", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("b7d9c7"))
 
 
 func _draw_depot(rect: Rect2) -> void:
@@ -231,7 +245,7 @@ func _build_ui() -> void:
 	add_child(layer)
 	var panel := PanelContainer.new()
 	panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	panel.custom_minimum_size = Vector2(0, 112)
+	panel.custom_minimum_size = Vector2(0, 151)
 	layer.add_child(panel)
 	var rows := VBoxContainer.new()
 	panel.add_child(rows)
@@ -253,10 +267,22 @@ func _build_ui() -> void:
 		var tool_name: String = BUILDING_NAMES.get(kind, "Road" if kind == "road" else "Bulldoze")
 		var button := _button(tool_name, _select_tool.bind(kind))
 		button.toggle_mode = true
+		var cost: Dictionary = COSTS.get(kind, {})
+		button.tooltip_text = str(TOOL_HELP[kind])
+		if not cost.is_empty():
+			button.tooltip_text = "$%d / %d steel to build. " % [cost["cash"], cost["steel"]] + button.tooltip_text
 		button.custom_minimum_size.x = 105
 		buttons[kind] = button
 		tools_row.add_child(button)
 	buttons["residential"].button_pressed = true
+	phase_label = Label.new()
+	phase_label.add_theme_color_override("font_color", Color("f1d991"))
+	phase_label.clip_text = true
+	rows.add_child(phase_label)
+	depot_label = Label.new()
+	depot_label.add_theme_color_override("font_color", Color("a3dbc8"))
+	depot_label.clip_text = true
+	rows.add_child(depot_label)
 	status_label = Label.new()
 	status_label.text = message
 	status_label.clip_text = true
@@ -349,6 +375,7 @@ func _place(cell: Vector2i, kind: String) -> void:
 			resources["cash"] = float(resources["cash"]) - road_cost["cash"]
 			roads[_key(cell)] = true
 			message = "Road placed."
+			_update_supply_status()
 		_refresh_hud()
 		return
 	if buildings.has(_key(cell)):
@@ -377,6 +404,7 @@ func _add_building(cell: Vector2i, kind: String, show_message: bool) -> void:
 	navigation_dirty = true
 	if show_message:
 		message = "%s built." % BUILDING_NAMES.get(kind, kind)
+		_update_supply_status()
 	_refresh_hud()
 	queue_redraw()
 
@@ -390,6 +418,8 @@ func _bulldoze(cell: Vector2i) -> void:
 		changed = true
 		navigation_dirty = true
 	message = "Tile cleared." if changed else "Nothing to demolish here."
+	if changed:
+		_update_supply_status()
 	_refresh_hud()
 	queue_redraw()
 
@@ -411,6 +441,8 @@ func _update_depot_capture(delta: float) -> void:
 		if float(unit["hp"]) > 0.0 and _mouse_to_cell(unit["position"]) == depot_cell:
 			friendly_here = friendly_here or unit["team"] == "blue"
 			enemy_here = enemy_here or unit["team"] == "enemy"
+	depot_enemy_present = enemy_here
+	depot_friendly_present = friendly_here
 	if (friendly_here and enemy_here) or (not friendly_here and not enemy_here):
 		depot_progress = 0.0
 		return
@@ -421,17 +453,18 @@ func _update_depot_capture(delta: float) -> void:
 	if depot_progress + 0.00001 >= DEPOT_CAPTURE_SECONDS:
 		depot_owned = friendly_here
 		depot_progress = 0.0
-		depot_route_live = _depot_has_supply()
+		_update_supply_status()
 		message = "Industrial depot captured." if friendly_here else "Industrial depot lost."
 
 
-func _depot_has_supply() -> bool:
-	if not depot_owned or depot_cell == NO_CELL:
+func _depot_has_supply(ignore_hostiles: bool = false) -> bool:
+	if (not depot_owned and not ignore_hostiles) or depot_cell == NO_CELL:
 		return false
 	var blocked: Dictionary = {}
-	for unit in units:
-		if unit["team"] == "enemy" and float(unit["hp"]) > 0.0:
-			blocked[_key(_mouse_to_cell(unit["position"]))] = true
+	if not ignore_hostiles:
+		for unit in units:
+			if unit["team"] == "enemy" and float(unit["hp"]) > 0.0:
+				blocked[_key(_mouse_to_cell(unit["position"]))] = true
 	if blocked.has(_key(depot_cell)):
 		return false
 	var hq := _mouse_to_cell(_hq_position())
@@ -456,9 +489,14 @@ func _depot_has_supply() -> bool:
 	return false
 
 
+func _update_supply_status() -> void:
+	depot_route_live = _depot_has_supply()
+	depot_road_present = depot_route_live or _depot_has_supply(true)
+
+
 func _economy_tick() -> void:
 	economy_ticks += 1
-	depot_route_live = _depot_has_supply()
+	_update_supply_status()
 	if depot_route_live:
 		resources["cash"] = float(resources["cash"]) + DEPOT_CASH_PER_TICK
 		resources["steel"] = float(resources["steel"]) + DEPOT_STEEL_PER_TICK
@@ -826,7 +864,8 @@ func _save_city(path: String) -> void:
 		building_data.append(buildings[key].duplicate(true))
 	var unit_data: Array[Dictionary] = []
 	for unit in units:
-		unit_data.append({"id": unit["id"], "team": unit["team"], "x": unit["position"].x, "y": unit["position"].y, "hp": unit["hp"]})
+		var saved_position: Vector2 = unit["position"] - MAP_ORIGIN + SAVED_UNIT_ORIGIN
+		unit_data.append({"id": unit["id"], "team": unit["team"], "x": saved_position.x, "y": saved_position.y, "hp": unit["hp"]})
 	var state := {
 		"schemaVersion": 2, "cityId": city_id, "name": city_name,
 		"width": map_width, "height": map_height, "roads": road_data,
@@ -894,7 +933,8 @@ func _load_city(path: String) -> void:
 		for unit_data in data.get("units", []):
 			var team := str(unit_data.get("team", "blue"))
 			var hp := float(unit_data.get("hp", 45.0))
-			_spawn_unit(team, Vector2(float(unit_data.get("x", 0)), float(unit_data.get("y", 0))), hp, 58.0 if team == "blue" else 42.0, 115.0 if team == "blue" else 70.0, 13.0 if team == "blue" else 8.0)
+			var loaded_position := Vector2(float(unit_data.get("x", 0)), float(unit_data.get("y", 0))) - SAVED_UNIT_ORIGIN + MAP_ORIGIN
+			_spawn_unit(team, loaded_position, hp, 58.0 if team == "blue" else 42.0, 115.0 if team == "blue" else 70.0, 13.0 if team == "blue" else 8.0)
 		var legacy_cleared := wave if _count_team("enemy") == 0 else maxi(0, wave - 1)
 		var siege = data.get("siege", {})
 		if not siege is Dictionary:
@@ -910,7 +950,7 @@ func _load_city(path: String) -> void:
 			if _inside_map(loaded_cell) and not buildings.has(_key(loaded_cell)):
 				depot_cell = loaded_cell
 				depot_owned = depot.get("owned", false) == true
-				depot_route_live = _depot_has_supply()
+				_update_supply_status()
 	message = "Loaded city layout: %s" % city_name
 	if float(resources["city_hp"]) <= 0.0:
 		resources["city_hp"] = 0.0
@@ -923,16 +963,66 @@ func _load_city(path: String) -> void:
 	queue_redraw()
 
 
+func _phase_text() -> String:
+	if game_over:
+		return "VICTORY  •  All five waves repelled." if waves_cleared == MAX_WAVES else "DEFEAT  •  Headquarters fell."
+	if wave > waves_cleared:
+		return "RAID %d/%d  •  %d raiders remaining." % [wave, MAX_WAVES, _count_team("enemy")]
+	if wave > 0:
+		return "REBUILD  •  Wave %d starts in %ds. Build replacements, or start early." % [wave + 1, ceili(REBUILD_SECONDS - wave_accumulator)]
+	if _count_buildings("power") == 0:
+		return "PREPARE  •  No raid timer. Start by placing a Power Plant."
+	if _count_buildings("industrial") == 0:
+		return "PREPARE  •  No raid timer. Add a Factory to produce steel."
+	if _power_supply() < _power_demand():
+		return "PREPARE  •  Power shortfall. Add another Power Plant before the raid."
+	if _count_buildings("turret") >= 4 or _count_team("blue") >= 4:
+		return "PREPARE  •  Defenses are online. Start Wave 1 when ready."
+	return "PREPARE  •  Four powered turrets are a good starting defense. Wave 1 waits for you."
+
+
+func _depot_text() -> String:
+	if depot_cell == NO_CELL:
+		return "DEPOT  •  No industrial depot in this imported layout."
+	if depot_enemy_present and depot_friendly_present:
+		return "DEPOT CONTESTED  •  Clear the raiders from D to capture or resume supply."
+	if depot_owned and depot_enemy_present:
+		return "DEPOT THREATENED  •  Raiders on D stop supply and can take control."
+	if not depot_owned:
+		if depot_enemy_present:
+			return "DEPOT OCCUPIED  •  Clear the raiders from D before sending a tank to hold it."
+		if depot_friendly_present:
+			return "DEPOT CAPTURE  •  Keep the tank on D for %.1fs more." % maxf(0.0, DEPOT_CAPTURE_SECONDS - depot_progress)
+		if _count_team("blue") == 0:
+			return "DEPOT OPTIONAL  •  Powered Barracks auto-build tanks. Then use RTS Mode and move a tank onto D."
+		return "DEPOT NEUTRAL  •  In RTS Mode, select a tank, then right-click D. Hold for 2s."
+	if depot_route_live:
+		return "DEPOT SUPPLY OPEN  •  +$5 and +3 steel/s. A second road can protect against a cut."
+	if depot_road_present:
+		return "DEPOT SUPPLY CUT  •  Clear raiders from the road or connect a second route."
+	return "DEPOT OWNED  •  Build a continuous road between a neighbor of headquarters and a neighbor of D."
+
+
 func _refresh_hud() -> void:
 	if is_instance_valid(raid_button):
 		raid_button.disabled = game_over or wave != waves_cleared or _count_team("enemy") > 0
-		raid_button.text = "Raid active" if wave > waves_cleared and not game_over else "Start Raid"
+		if game_over:
+			raid_button.text = "Raid Finished"
+			raid_button.tooltip_text = "Start a new city or load a save to play again."
+		elif wave > waves_cleared:
+			raid_button.text = "Raid Active"
+			raid_button.tooltip_text = "Defeat the remaining raiders first."
+		else:
+			raid_button.text = "Start Wave %d" % (wave + 1)
+			raid_button.tooltip_text = "Start now. There is no preparation timer." if wave == 0 else "Start early instead of waiting for the rebuild timer."
 	if is_instance_valid(resource_label):
 		resource_label.text = "$%d  Steel %d  Pop %d  Power %d/%d  HP %d  Wave %d/%d" % [int(resources["cash"]), int(resources["steel"]), int(resources["population"]), _power_supply(), _power_demand(), int(resources["city_hp"]), wave, MAX_WAVES]
+	if is_instance_valid(phase_label):
+		phase_label.text = _phase_text()
+	if is_instance_valid(depot_label):
+		depot_label.text = _depot_text()
 	if is_instance_valid(status_label):
 		status_label.text = message
-		if not game_over and wave > 0 and wave == waves_cleared:
-			status_label.text += "  Next raid in %ds." % ceili(REBUILD_SECONDS - wave_accumulator)
 
 
 func _ensure_headquarters() -> void:
