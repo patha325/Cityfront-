@@ -52,4 +52,7 @@ Routing uses four-directional grid movement. Buildings block movement; roads and
 
 ## Next milestones
 
+See the [repeatable opening benchmark](docs/opening-benchmark.md) for the scripted timings, win rates, and remaining playtest questions.
+
+
 Tune early-game pacing and depot payoff across alternative build orders and several raid seeds. Add 3D rendering only once the shared map format and 2D loop are stable. The browser isometric view is still a visual mockup, not a full 3D renderer. Flight mode remains a later expansion.
