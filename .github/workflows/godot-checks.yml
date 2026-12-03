@@ -22,3 +22,9 @@ jobs:
 
       - name: Launch game headlessly
         run: godot --headless --path . --quit-after 3
+
+      - name: Check main gameplay script
+        run: godot --headless --path . --check-only --script res://scripts/main.gd
+
+      - name: Test RTS navigation
+        run: timeout 60s godot --headless --path . --script res://tests/test_navigation.gd

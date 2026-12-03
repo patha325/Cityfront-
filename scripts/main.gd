@@ -4,6 +4,8 @@ const CELL := 32
 const MAP_ORIGIN := Vector2(20, 132)
 const DEFAULT_WIDTH := 32
 const DEFAULT_HEIGHT := 20
+const CARDINALS := [Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i.UP]
+const NO_CELL := Vector2i(-1, -1)
 const BUILDING_COLORS := {
 	"hq": Color("d9bd78"), "residential": Color("73af80"),
 	"industrial": Color("bd805e"), "civic": Color("d9bd78"), "power": Color("7191bd"),
@@ -43,6 +45,9 @@ var resource_label: Label
 var mode_button: Button
 var buttons: Dictionary = {}
 var unit_id_counter := 1
+var navigation := AStarGrid2D.new()
+var navigation_dirty := true
+var navigation_revision := 0
 
 
 func _ready() -> void:
@@ -100,6 +105,15 @@ func _draw() -> void:
 		var chosen := _find_unit(selected_unit_id)
 		if not chosen.is_empty():
 			draw_arc(chosen["position"], 15.0, 0.0, TAU, 32, Color("f4df9d"), 2.0)
+			if mode == "battle":
+				var from: Vector2 = chosen["position"]
+				var route: Array = chosen.get("route", [])
+				for i in range(int(chosen.get("route_index", 0)), route.size()):
+					var to := _cell_center(route[i])
+					draw_line(from, to, Color("e1c66c"), 2.0, true)
+					from = to
+				if not route.is_empty():
+					draw_circle(from, 3.0, Color("f4df9d"))
 	draw_rect(map_rect, Color("99b5a9"), false, 2.0)
 	if mode == "battle":
 		draw_string(ThemeDB.fallback_font, Vector2(24, 124), "RTS COMMAND: select a tank, then right-click to move", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("f1d991"))
@@ -153,7 +167,7 @@ func _build_ui() -> void:
 	var tools_row := HBoxContainer.new()
 	rows.add_child(tools_row)
 	for kind in ["road", "residential", "industrial", "power", "barracks", "turret", "bulldoze"]:
-		var tool_name := BUILDING_NAMES.get(kind, "Road" if kind == "road" else "Bulldoze")
+		var tool_name: String = BUILDING_NAMES.get(kind, "Road" if kind == "road" else "Bulldoze")
 		var button := _button(tool_name, _select_tool.bind(kind))
 		button.toggle_mode = true
 		button.custom_minimum_size.x = 105
@@ -238,6 +252,11 @@ func _place(cell: Vector2i, kind: String) -> void:
 		message = "That tile already has a building."
 		_refresh_hud()
 		return
+	for unit in units:
+		if _mouse_to_cell(unit["position"]) == cell:
+			message = "Move the unit before building on that tile."
+			_refresh_hud()
+			return
 	var cost: Dictionary = COSTS.get(kind, {})
 	if cost.is_empty():
 		return
@@ -252,6 +271,7 @@ func _place(cell: Vector2i, kind: String) -> void:
 
 func _add_building(cell: Vector2i, kind: String, show_message: bool) -> void:
 	buildings[_key(cell)] = {"x": cell.x, "y": cell.y, "kind": kind, "hp": 100.0, "owner": "player"}
+	navigation_dirty = true
 	if show_message:
 		message = "%s built." % BUILDING_NAMES.get(kind, kind)
 	_refresh_hud()
@@ -261,7 +281,9 @@ func _add_building(cell: Vector2i, kind: String, show_message: bool) -> void:
 func _bulldoze(cell: Vector2i) -> void:
 	var key := _key(cell)
 	var changed := roads.erase(key)
-	changed = buildings.erase(key) or changed
+	if buildings.erase(key):
+		changed = true
+		navigation_dirty = true
 	message = "Tile cleared." if changed else "Nothing to demolish here."
 	_refresh_hud()
 	queue_redraw()
@@ -296,13 +318,12 @@ func _production_tick() -> void:
 	if supply < demand:
 		barracks_accumulator = 7.0
 		return
-	if float(resources["cash"]) >= 90.0 and float(resources["steel"]) >= 55.0 and int(resources["population"]) >= 3:
+	var exit := _barracks_exit()
+	if exit != NO_CELL and float(resources["cash"]) >= 90.0 and float(resources["steel"]) >= 55.0 and int(resources["population"]) >= 3:
 		resources["cash"] = float(resources["cash"]) - 90.0
 		resources["steel"] = float(resources["steel"]) - 55.0
 		resources["population"] = int(resources["population"]) - 3
-		var barracks_key: String = _first_building("barracks")
-		var pos := _key_to_cell(barracks_key)
-		_spawn_unit("blue", _cell_center(pos), 60.0, 58.0, 115.0, 13.0)
+		_spawn_unit("blue", _cell_center(exit), 60.0, 58.0, 115.0, 13.0)
 		barracks_accumulator = 0.0
 		message = "Tank produced."
 		_refresh_hud()
@@ -317,33 +338,33 @@ func _start_wave() -> void:
 	wave_accumulator = 0.0
 	var count := 3 + wave * 2
 	for i in range(count):
-		var spawn: Vector2
+		var edge := Vector2i(map_width, rng.randi_range(1, map_height - 2))
 		if rng.randi_range(0, 1) == 0:
-			spawn = Vector2(MAP_ORIGIN.x + map_width * CELL + 24, MAP_ORIGIN.y + rng.randi_range(1, map_height - 2) * CELL)
-		else:
-			spawn = Vector2(MAP_ORIGIN.x + rng.randi_range(int(map_width / 2), map_width - 2) * CELL, MAP_ORIGIN.y + map_height * CELL + 24)
-		_spawn_unit("enemy", spawn, 45.0, 42.0, 70.0, 8.0)
+			edge = Vector2i(rng.randi_range(int(map_width / 2), map_width - 2), map_height)
+		_spawn_unit("enemy", _cell_center(edge), 45.0, 42.0, 70.0, 8.0)
 	message = "Raid wave %d of 5 incoming (%d attackers)." % [wave, count]
 	_refresh_hud()
 
 
 func _spawn_unit(team: String, position: Vector2, hp: float, speed: float, attack_range: float, damage: float) -> void:
-	units.append({"id": unit_id_counter, "team": team, "position": position, "hp": hp, "max_hp": hp, "speed": speed, "range": attack_range, "damage": damage, "cooldown": 0.0, "order": Vector2.ZERO})
+	units.append({"id": unit_id_counter, "team": team, "position": position, "hp": hp, "max_hp": hp, "speed": speed, "range": attack_range, "damage": damage, "cooldown": 0.0, "destination": NO_CELL})
 	unit_id_counter += 1
 	queue_redraw()
 
 
 func _spawn_friendly() -> void:
-	var barracks_key := _first_building("barracks")
-	if barracks_key == "":
+	var exit := _barracks_exit()
+	if _first_building("barracks") == "":
 		message = "Build barracks before spawning a tank."
+	elif exit == NO_CELL:
+		message = "The barracks exits are blocked."
 	elif float(resources["cash"]) < 90 or float(resources["steel"]) < 55 or int(resources["population"]) < 3:
 		message = "Tank requires $90, 55 steel and 3 population."
 	else:
 		resources["cash"] = float(resources["cash"]) - 90.0
 		resources["steel"] = float(resources["steel"]) - 55.0
 		resources["population"] = int(resources["population"]) - 3
-		_spawn_unit("blue", _cell_center(_key_to_cell(barracks_key)), 60.0, 58.0, 115.0, 13.0)
+		_spawn_unit("blue", _cell_center(exit), 60.0, 58.0, 115.0, 13.0)
 		message = "Tank deployed."
 	_refresh_hud()
 
@@ -367,19 +388,9 @@ func _update_units(delta: float) -> void:
 				if float(target["hp"]) <= 0.0:
 					dead_ids.append(int(target["id"]))
 		elif unit["team"] == "enemy":
-			var hq := _hq_position()
-			var direction: Vector2 = (hq - unit["position"]).normalized()
-			if unit["position"].distance_to(hq) <= 26.0:
-				if float(unit["cooldown"]) <= 0.0:
-					resources["city_hp"] = float(resources["city_hp"]) - float(unit["damage"])
-					unit["cooldown"] = 1.0
-			else:
-				unit["position"] += direction * float(unit["speed"]) * delta
-		elif unit["team"] == "blue" and unit.get("order", Vector2.ZERO) != Vector2.ZERO:
-			var order: Vector2 = unit["order"]
-			var move := order - unit["position"]
-			if move.length() > 8.0:
-				unit["position"] += move.normalized() * float(unit["speed"]) * delta
+			_update_raider(unit, delta)
+		elif unit["team"] == "blue" and unit["destination"] != NO_CELL:
+			_update_order(unit, delta)
 	if not dead_ids.is_empty():
 		var kept: Array[Dictionary] = []
 		for unit in units:
@@ -444,9 +455,178 @@ func _order_selected(cell: Vector2i) -> void:
 	var unit := _find_unit(selected_unit_id)
 	if unit.is_empty():
 		return
-	unit["order"] = _cell_center(cell)
-	message = "Tank ordered to new position."
+	_ensure_navigation()
+	var route := _route_to(_mouse_to_cell(unit["position"]), cell)
+	if route.is_empty():
+		message = "No clear route to that tile."
+	else:
+		unit["destination"] = cell
+		_set_route(unit, route)
+		message = "Tank ordered to new position."
 	_refresh_hud()
+
+
+func _can_enter(cell: Vector2i) -> bool:
+	return _inside_map(cell) and not buildings.has(_key(cell))
+
+
+func _barracks_exit() -> Vector2i:
+	for key in buildings.keys():
+		if buildings[key]["kind"] == "barracks":
+			var cell := _key_to_cell(key)
+			for offset: Vector2i in CARDINALS:
+				if _can_enter(cell + offset):
+					return cell + offset
+	return NO_CELL
+
+
+func _ensure_navigation() -> void:
+	if not navigation_dirty:
+		return
+	navigation = AStarGrid2D.new()
+	navigation.region = Rect2i(0, 0, map_width, map_height)
+	navigation.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
+	navigation.default_compute_heuristic = AStarGrid2D.HEURISTIC_MANHATTAN
+	navigation.default_estimate_heuristic = AStarGrid2D.HEURISTIC_MANHATTAN
+	navigation.update()
+	for key in buildings:
+		navigation.set_point_solid(_key_to_cell(key))
+	navigation_dirty = false
+	navigation_revision += 1
+
+
+func _route_to(start: Vector2i, goal: Vector2i, partial: bool = false) -> Array[Vector2i]:
+	if not _inside_map(start) or not _can_enter(goal):
+		return []
+	if _can_enter(start):
+		return navigation.get_id_path(start, goal, partial)
+	# Legacy saves can have tanks inside their barracks. Let them exit through one open side.
+	var best: Array[Vector2i] = []
+	for offset: Vector2i in CARDINALS:
+		var exit := start + offset
+		if not _can_enter(exit):
+			continue
+		var route := navigation.get_id_path(exit, goal, partial)
+		if _better_route(route, best, goal):
+			best = route
+	return best
+
+
+func _better_route(route: Array[Vector2i], best: Array[Vector2i], target: Vector2i) -> bool:
+	if route.is_empty():
+		return false
+	if best.is_empty():
+		return true
+	var distance := (route.back() as Vector2i).distance_squared_to(target)
+	var old_distance := (best.back() as Vector2i).distance_squared_to(target)
+	return distance < old_distance or (distance == old_distance and route.size() < best.size())
+
+
+func _set_route(unit: Dictionary, route: Array[Vector2i]) -> void:
+	unit["route"] = route
+	unit["route_index"] = 0
+	unit["route_revision"] = navigation_revision
+
+
+func _advance_route(unit: Dictionary, distance: float) -> void:
+	var route: Array = unit.get("route", [])
+	var index := int(unit.get("route_index", 0))
+	var pos: Vector2 = unit["position"]
+	while index < route.size():
+		var waypoint := _cell_center(route[index])
+		var segment := pos.distance_to(waypoint)
+		if segment > distance:
+			pos = pos.move_toward(waypoint, distance)
+			break
+		pos = waypoint
+		distance -= segment
+		index += 1
+	unit["position"] = pos
+	unit["route_index"] = index
+
+
+func _update_order(unit: Dictionary, delta: float) -> void:
+	_ensure_navigation()
+	if int(unit.get("route_revision", -1)) != navigation_revision:
+		_set_route(unit, _route_to(_mouse_to_cell(unit["position"]), unit["destination"]))
+		if unit["route"].is_empty() and int(unit["id"]) == selected_unit_id:
+			message = "Tank waiting for a clear route."
+	_advance_route(unit, float(unit["speed"]) * delta)
+	if not unit["route"].is_empty() and int(unit["route_index"]) >= unit["route"].size():
+		unit["destination"] = NO_CELL
+		unit["route"] = []
+
+
+func _update_raider(unit: Dictionary, delta: float) -> void:
+	var start := _mouse_to_cell(unit["position"])
+	if not _inside_map(start):
+		var entry := start.clamp(Vector2i.ZERO, Vector2i(map_width - 1, map_height - 1))
+		# Enter orthogonally at the border, or breach its building if the tile is sealed.
+		var outside := entry
+		if start.x < 0 or start.x >= map_width:
+			outside.x = -1 if start.x < 0 else map_width
+		else:
+			outside.y = -1 if start.y < 0 else map_height
+		var pos: Vector2 = unit["position"]
+		var anchor := _cell_center(outside)
+		var horizontal_entry := outside.x != entry.x
+		var lateral_anchor := Vector2(pos.x, anchor.y) if horizontal_entry else Vector2(anchor.x, pos.y)
+		if not pos.is_equal_approx(lateral_anchor):
+			unit["position"] = pos.move_toward(lateral_anchor, float(unit["speed"]) * delta)
+			return
+		if _can_enter(entry):
+			unit["position"] = pos.move_toward(_cell_center(entry), float(unit["speed"]) * delta)
+			unit["route_revision"] = -1
+		else:
+			_raid_attack(unit, entry)
+		return
+
+	_ensure_navigation()
+	var hq := _mouse_to_cell(_hq_position()).clamp(Vector2i.ZERO, Vector2i(map_width - 1, map_height - 1))
+	if int(unit.get("route_revision", -1)) != navigation_revision:
+		var best: Array[Vector2i] = []
+		for offset: Vector2i in CARDINALS:
+			var route := _route_to(start, hq + offset, true)
+			if _better_route(route, best, hq):
+				best = route
+		# All four HQ neighbours can themselves be solid. Find a reachable wall to breach.
+		if best.is_empty():
+			for offset: Vector2i in CARDINALS:
+				var wall := hq + offset
+				for approach: Vector2i in CARDINALS:
+					var route := _route_to(start, wall + approach, true)
+					if _better_route(route, best, hq):
+						best = route
+		_set_route(unit, best)
+	_advance_route(unit, float(unit["speed"]) * delta)
+	var tile := _mouse_to_cell(unit["position"])
+	if int(unit["route_index"]) >= unit["route"].size():
+		var target := NO_CELL
+		for offset: Vector2i in CARDINALS:
+			var neighbor := tile + offset
+			if neighbor == hq:
+				target = hq
+				break
+			if buildings.has(_key(neighbor)) and (target == NO_CELL or neighbor.distance_squared_to(hq) < target.distance_squared_to(hq)):
+				target = neighbor
+		if target != NO_CELL:
+			_raid_attack(unit, target)
+
+
+func _raid_attack(unit: Dictionary, cell: Vector2i) -> void:
+	if float(unit["cooldown"]) > 0.0:
+		return
+	if cell == _mouse_to_cell(_hq_position()):
+		resources["city_hp"] = float(resources["city_hp"]) - float(unit["damage"])
+	else:
+		var key := _key(cell)
+		if not buildings.has(key):
+			return
+		buildings[key]["hp"] = float(buildings[key].get("hp", 100.0)) - float(unit["damage"])
+		if float(buildings[key]["hp"]) <= 0.0:
+			buildings.erase(key)
+			navigation_dirty = true
+	unit["cooldown"] = 1.0
 
 
 func _open_file_dialog(save: bool) -> void:
@@ -502,6 +682,8 @@ func _load_city(path: String) -> void:
 	var data: Dictionary = parsed
 	map_width = clampi(int(data.get("width", DEFAULT_WIDTH)), 8, 96)
 	map_height = clampi(int(data.get("height", DEFAULT_HEIGHT)), 8, 96)
+	navigation_dirty = true
+	selected_unit_id = -1
 	city_id = str(data.get("cityId", "cityfront-import"))
 	city_name = str(data.get("name", "Imported City"))
 	roads.clear()

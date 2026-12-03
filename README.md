@@ -13,8 +13,8 @@ The browser mockup remains at [`prototype/index.html`](prototype/index.html). It
 - 32×20 top-down city grid, with support for loading earlier 24×18 browser layouts
 - Build roads, homes, factories, power plants, barracks, and turrets around a headquarters
 - Cash, population, steel production, power supply and demand, and automatic tank production
-- RTS mode with player tank selection and move orders
-- Five enemy raid waves, automatic turret fire, unit combat, and city health
+- RTS mode with tank selection, visible move routes, and automatic replanning around buildings
+- Five enemy raid waves, automatic turret fire, unit combat, and city health; raids route around obstacles and can breach walls
 - Save/load JSON that preserves city layout, economy, units, and wave progress
 - Imports the earlier version 1 browser JSON layout; new saves use schema version 2
 
@@ -23,7 +23,7 @@ The browser mockup remains at [`prototype/index.html`](prototype/index.html). It
 - Click a build tool, then click a map tile to place it
 - Right-click a tile in City Builder mode to demolish it
 - **Tab** switches between City Builder and RTS modes
-- In RTS mode, left-click a friendly tank and right-click to give it a move order
+- In RTS mode, left-click a friendly tank and right-click an open tile to give it a move order
 - **Space** deploys a tank from a barracks if resources allow
 - **Start Raid** begins the next wave immediately; otherwise waves arrive every 45 seconds
 - **R**, **1–5**, and **X** select road, homes, factory, power, barracks, turret, and bulldoze tools
@@ -32,6 +32,16 @@ The browser mockup remains at [`prototype/index.html`](prototype/index.html). It
 
 Schema version 2 contains `cityId`, `name`, `width`, `height`, `roads`, `buildings`, `units`, `resources`, and `wave`. Coordinates and object state are serialized independently of rendering, so a future 3D renderer can read the same city model.
 
+## Checks
+
+Run the headless navigation regression suite from the repository root:
+
+```sh
+godot --headless --path . --script res://tests/test_navigation.gd
+```
+
+Routing uses four-directional grid movement. Buildings block movement; roads and empty tiles are traversable. Units do not block each other. Routes are recalculated as buildings are placed or demolished. The shared save format is unchanged.
+
 ## Next milestones
 
-Add deterministic simulation tests, pathfinding and resource/territory nodes; then add 3D rendering against the same city data. The browser isometric view is still a visual mockup, not a full 3D renderer. Flight mode remains a later expansion.
+Expand deterministic simulation tests and add resource/territory nodes; then add 3D rendering against the same city data. The browser isometric view is still a visual mockup, not a full 3D renderer. Flight mode remains a later expansion.
