@@ -37,3 +37,6 @@ jobs:
 
       - name: Test phase and depot HUD through viewport input
         run: timeout 60s godot --headless --path . --script res://tests/test_hud.gd
+
+      - name: Cold-start city walkthrough
+        run: timeout 60s godot --headless --path . --script res://tests/test_first_city.gd

@@ -19,6 +19,10 @@ The browser mockup remains at [`prototype/index.html`](prototype/index.html). It
 - Save/load JSON that preserves city layout, economy, units, and wave progress
 - Imports the earlier version 1 browser JSON layout; new saves use schema version 2
 
+## First ten minutes
+
+The optional **Guide: On** starts with a suggested power plant, factory, and turret placements. Follow the gold tile, build each turret when you can afford it, and start Wave 1 when ready. During the first rebuild window the guide suggests a fifth turret. See the [walkthrough and test results](docs/first-city.md).
+
 ## Controls
 
 - Click a build tool, then click a map tile to place it
@@ -47,6 +51,7 @@ godot --headless --path . --script res://tests/test_navigation.gd
 godot --headless --path . --script res://tests/test_siege.gd
 godot --headless --path . --script res://tests/test_supply.gd
 godot --headless --path . --script res://tests/test_hud.gd
+godot --headless --path . --script res://tests/test_first_city.gd
 ```
 
 For a native visual smoke on a machine with a graphical session, omit `--headless` from the HUD command. Set `CITYFRONT_SCREENSHOTS` to an existing directory to save three rendered onboarding states. The headless test still sends viewport mouse events through the real controls and checks layout bounds.

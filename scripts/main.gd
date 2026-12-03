@@ -9,6 +9,12 @@ const CARDINALS := [Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i.UP]
 const NO_CELL := Vector2i(-1, -1)
 const MAX_WAVES := 5
 const REBUILD_SECONDS := 20.0
+const GUIDE_POWER := Vector2i(4, 6)
+const GUIDE_FACTORY := Vector2i(5, 6)
+const GUIDE_TURRETS := [
+	Vector2i(9, 8), Vector2i(8, 10), Vector2i(10, 10), Vector2i(10, 6), Vector2i(6, 9),
+	Vector2i(9, 7), Vector2i(8, 9), Vector2i(11, 8), Vector2i(7, 6),
+]
 const DEPOT_CAPTURE_SECONDS := 2.0
 const DEPOT_STEEL_PER_TICK := 3.0
 const DEPOT_CASH_PER_TICK := 5.0
@@ -72,6 +78,11 @@ var depot_label: Label
 var resource_label: Label
 var mode_button: Button
 var raid_button: Button
+var guide_button: Button
+var guide_enabled := true
+var guide_default_city := false
+var guide_tile := NO_CELL
+var guide_tool := ""
 var new_city_dialog: ConfirmationDialog
 var buttons: Dictionary = {}
 var unit_id_counter := 1
@@ -96,6 +107,7 @@ func _reset_city() -> void:
 	_add_building(Vector2i(8, 8), "residential", false)
 	roads[_key(Vector2i(9, 8))] = true
 	depot_cell = Vector2i(13, 8)
+	guide_default_city = true
 	message = BRIEFING
 	_refresh_hud()
 	queue_redraw()
@@ -117,6 +129,9 @@ func _clear_session() -> void:
 	wave = 0
 	waves_cleared = 0
 	economy_ticks = 0
+	guide_default_city = false
+	guide_tile = NO_CELL
+	guide_tool = ""
 	depot_cell = NO_CELL
 	depot_owned = false
 	depot_progress = 0.0
@@ -185,6 +200,13 @@ func _draw() -> void:
 				_draw_building(rect, buildings[key])
 			if tile == depot_cell:
 				_draw_depot(rect)
+	if guide_tile != NO_CELL and mode == "build":
+		var center := _cell_center(guide_tile)
+		var border := Rect2(center - Vector2(13, 13), Vector2(26, 26))
+		var gold := Color("f5d477")
+		draw_rect(border, Color(0.95, 0.79, 0.38, 0.16))
+		draw_rect(border, gold, false, 2.0)
+		draw_string(ThemeDB.fallback_font, center + Vector2(-4, 5), "+", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, gold)
 	for unit in units:
 		_draw_unit(unit)
 	if selected_unit_id >= 0:
@@ -258,6 +280,8 @@ func _build_ui() -> void:
 	raid_button = _button("Start Raid", _start_wave)
 	top.add_child(raid_button)
 	top.add_child(_button("New City", func(): new_city_dialog.popup_centered()))
+	guide_button = _button("Guide: On", _toggle_guide)
+	top.add_child(guide_button)
 	resource_label = Label.new()
 	resource_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(resource_label)
@@ -306,6 +330,12 @@ func _button(label: String, callback: Callable) -> Button:
 	button.text = label
 	button.pressed.connect(callback)
 	return button
+
+
+func _toggle_guide() -> void:
+	guide_enabled = not guide_enabled
+	_refresh_hud()
+	queue_redraw()
 
 
 func _toggle_mode() -> void:
@@ -391,7 +421,7 @@ func _place(cell: Vector2i, kind: String) -> void:
 	if cost.is_empty():
 		return
 	if float(resources["cash"]) < cost["cash"] or float(resources["steel"]) < cost["steel"]:
-		message = "Insufficient cash or steel for %s." % BUILDING_NAMES.get(kind, kind)
+		message = "%s needs %s more. Cost: $%d and %d steel." % [BUILDING_NAMES.get(kind, kind), _missing_cost(kind), cost["cash"], cost["steel"]]
 		_refresh_hud()
 		return
 	resources["cash"] = float(resources["cash"]) - cost["cash"]
@@ -870,7 +900,7 @@ func _save_city(path: String) -> void:
 		"schemaVersion": 2, "cityId": city_id, "name": city_name,
 		"width": map_width, "height": map_height, "roads": road_data,
 		"buildings": building_data, "units": unit_data,
-		"resources": resources, "wave": wave, "siege": {
+		"resources": resources, "wave": wave, "openingGuide": guide_default_city, "siege": {
 			"wavesCleared": waves_cleared, "rebuildElapsed": wave_accumulator,
 			"economyTicks": economy_ticks
 		}
@@ -943,6 +973,7 @@ func _load_city(path: String) -> void:
 		wave_accumulator = clampf(float(siege.get("rebuildElapsed", 0.0)), 0.0, REBUILD_SECONDS)
 		economy_ticks = maxi(0, int(siege.get("economyTicks", 0)))
 	_ensure_headquarters()
+	guide_default_city = int(data["schemaVersion"]) == 2 and data.get("openingGuide", false) == true and map_width == DEFAULT_WIDTH and map_height == DEFAULT_HEIGHT
 	var depot = data.get("depot")
 	if int(data["schemaVersion"]) == 2 and depot is Dictionary:
 		if typeof(depot.get("x")) in [TYPE_FLOAT, TYPE_INT] and typeof(depot.get("y")) in [TYPE_FLOAT, TYPE_INT]:
@@ -963,21 +994,91 @@ func _load_city(path: String) -> void:
 	queue_redraw()
 
 
+func _can_mark_building(tile: Vector2i) -> bool:
+	if not _inside_map(tile) or tile == depot_cell or buildings.has(_key(tile)):
+		return false
+	for unit in units:
+		if _mouse_to_cell(unit["position"]) == tile:
+			return false
+	return true
+
+
+func _pick_guide_tile() -> void:
+	guide_tile = NO_CELL
+	guide_tool = ""
+	if not guide_enabled or not guide_default_city or game_over or mode != "build":
+		return
+	if wave == 0:
+		if _count_buildings("power") == 0:
+			guide_tool = "power"
+			if _can_mark_building(GUIDE_POWER):
+				guide_tile = GUIDE_POWER
+			return
+		if _count_buildings("industrial") == 0:
+			guide_tool = "industrial"
+			if _can_mark_building(GUIDE_FACTORY):
+				guide_tile = GUIDE_FACTORY
+			return
+		if _power_supply() < _power_demand():
+			return
+		if _count_buildings("turret") >= 4 or _count_team("blue") >= 4:
+			return
+	elif wave != 1 or waves_cleared != 1 or _count_buildings("turret") >= 5:
+		return
+	guide_tool = "turret"
+	for tile: Vector2i in GUIDE_TURRETS:
+		if _can_mark_building(tile):
+			guide_tile = tile
+			break
+
+
+func _missing_cost(kind: String) -> String:
+	var cost: Dictionary = COSTS[kind]
+	var cash := maxi(0, ceili(float(cost["cash"]) - float(resources["cash"])))
+	var steel := maxi(0, ceili(float(cost["steel"]) - float(resources["steel"])))
+	if cash > 0 and steel > 0:
+		return "$%d and %d steel" % [cash, steel]
+	if cash > 0:
+		return "$%d" % cash
+	return "%d steel" % steel if steel > 0 else ""
+
+
+func _guide_placement(kind: String) -> String:
+	var destination := "the gold tile" if guide_tile != NO_CELL else "an open tile"
+	return "Choose %s, then click %s." % [BUILDING_NAMES[kind], destination]
+
+
 func _phase_text() -> String:
 	if game_over:
 		return "VICTORY  •  All five waves repelled." if waves_cleared == MAX_WAVES else "DEFEAT  •  Headquarters fell."
 	if wave > waves_cleared:
-		return "RAID %d/%d  •  %d raiders remaining." % [wave, MAX_WAVES, _count_team("enemy")]
+		return "RAID %d/%d  •  %d raiders remaining. Powered Turrets fire automatically." % [wave, MAX_WAVES, _count_team("enemy")]
 	if wave > 0:
-		return "REBUILD  •  Wave %d starts in %ds. Build replacements, or start early." % [wave + 1, ceili(REBUILD_SECONDS - wave_accumulator)]
+		var remaining := ceili(REBUILD_SECONDS - wave_accumulator)
+		if guide_tool == "turret":
+			var missing := _missing_cost("turret")
+			if missing.is_empty():
+				return "REBUILD  •  Wave 2 in %ds. %s" % [remaining, _guide_placement("turret")]
+			return "REBUILD  •  Wave 2 in %ds. A fifth Turret needs %s more." % [remaining, missing]
+		return "REBUILD  •  Wave %d starts in %ds. Build replacements, or start early." % [wave + 1, remaining]
 	if _count_buildings("power") == 0:
-		return "PREPARE  •  No raid timer. Start by placing a Power Plant."
+		return "PREPARE  •  No raid timer. " + (_guide_placement("power") if guide_tool == "power" else "Start by placing a Power Plant.")
 	if _count_buildings("industrial") == 0:
-		return "PREPARE  •  No raid timer. Add a Factory to produce steel."
+		return "PREPARE  •  No raid timer. " + (_guide_placement("industrial") if guide_tool == "industrial" else "Add a Factory to produce steel.")
 	if _power_supply() < _power_demand():
 		return "PREPARE  •  Power shortfall. Add another Power Plant before the raid."
 	if _count_buildings("turret") >= 4 or _count_team("blue") >= 4:
 		return "PREPARE  •  Defenses are online. Start Wave 1 when ready."
+	if guide_tool == "turret":
+		var missing := _missing_cost("turret")
+		var count := _count_buildings("turret")
+		if missing.is_empty():
+			return "PREPARE  •  Turrets %d/4. %s" % [count, _guide_placement("turret")]
+		var next := "Wave 1 waits."
+		var factories := _count_buildings("industrial")
+		if _count_buildings("barracks") == 0 and factories > 0 and int(resources["population"]) >= 10:
+			next = "Powered factories make %d steel/s." % (factories * 2)
+		return "PREPARE  •  Turrets %d/4. Need %s more for the next Turret. %s" % [count, missing, next]
 	return "PREPARE  •  Four powered turrets are a good starting defense. Wave 1 waits for you."
 
 
@@ -1004,6 +1105,11 @@ func _depot_text() -> String:
 
 
 func _refresh_hud() -> void:
+	_pick_guide_tile()
+	if is_instance_valid(guide_button):
+		guide_button.disabled = not guide_default_city
+		guide_button.text = "Guide: On" if guide_enabled and guide_default_city else "Guide: Off"
+		guide_button.tooltip_text = "Show or hide suggested build tiles. You can build elsewhere and start any time." if guide_default_city else "The placement guide is available for a default new city and its saves."
 	if is_instance_valid(raid_button):
 		raid_button.disabled = game_over or wave != waves_cleared or _count_team("enemy") > 0
 		if game_over:

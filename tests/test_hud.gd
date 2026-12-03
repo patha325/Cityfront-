@@ -61,10 +61,10 @@ func _run() -> void:
 
 	_click(game.buttons["power"].get_global_rect().get_center())
 	_click(game._cell_center(Vector2i(4, 6)))
-	_check(game._count_buildings("power") == 1 and "Add a Factory" in game.phase_label.text, "real viewport power-tool and map clicks advance the guidance")
+	_check(game._count_buildings("power") == 1 and "Choose Factory" in game.phase_label.text, "real viewport power-tool and map clicks advance the guidance")
 	_click(game.buttons["industrial"].get_global_rect().get_center())
 	_click(game._cell_center(Vector2i(5, 6)))
-	_check(game._count_buildings("industrial") == 1 and "Four powered turrets" in game.phase_label.text, "factory step recommends a viable opening without blocking experimentation")
+	_check(game._count_buildings("industrial") == 1 and "Turrets 0/4" in game.phase_label.text, "factory step recommends a viable opening without blocking experimentation")
 
 	var depot: Vector2i = game.depot_cell
 	game._spawn_unit("blue", game._cell_center(depot), 60.0, 0.0, 0.0, 0.0)
@@ -94,17 +94,22 @@ func _run() -> void:
 		if game.units[i]["team"] == "enemy":
 			game.units.remove_at(i)
 	game._process(0.1)
-	_check("in 20s" in game.phase_label.text and game.raid_button.text == "Start Wave 2" and not game.raid_button.disabled, "rebuild phase exposes countdown and early start")
+	_check("20s" in game.phase_label.text and game.raid_button.text == "Start Wave 2" and not game.raid_button.disabled, "rebuild phase exposes countdown and early start")
 	game.resources["city_hp"] = 0.0
 	game._process(0.1)
 	_check("DEFEAT" in game.phase_label.text and game.raid_button.disabled, "terminal defeat is unmistakable")
 
 	var path := "user://cityfront-hud-%d.json" % OS.get_process_id()
+	game._reset_city()
+	game._save_city(path)
+	game._load_city(path)
+	_check(not game.guide_button.disabled and game.guide_tile == game.GUIDE_POWER, "a saved new city reopens with its current placement guide")
 	var legacy := FileAccess.open(path, FileAccess.WRITE)
 	var legacy_position: Vector2 = game._cell_center(Vector2i(12, 8)) - game.MAP_ORIGIN + game.SAVED_UNIT_ORIGIN
 	legacy.store_string(JSON.stringify({"schemaVersion": 2, "units": [{"team": "blue", "x": legacy_position.x, "y": legacy_position.y}]}))
 	legacy.close()
 	game._load_city(path)
+	_check(game.guide_button.disabled and game.guide_tile == game.NO_CELL, "legacy layout receives no unwanted placement markers")
 	_check(game.units[0]["position"] == game._cell_center(Vector2i(12, 8)), "old v2 unit still loads onto its exact original tile")
 	game._save_city(path)
 	var saved := JSON.parse_string(FileAccess.get_file_as_string(path)) as Dictionary
