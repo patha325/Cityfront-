@@ -60,6 +60,7 @@ func _run() -> void:
 
 	# Existing v2 saves may hold tanks inside a barracks; they must still be able to move.
 	var barracks := Vector2i(12, 4)
+	game._add_building(Vector2i(14, 4), "power", false)
 	game._add_building(barracks, "barracks", false)
 	for offset: Vector2i in game.CARDINALS:
 		game._add_building(barracks + offset, "residential", false)

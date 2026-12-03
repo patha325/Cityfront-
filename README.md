@@ -14,7 +14,7 @@ The browser mockup remains at [`prototype/index.html`](prototype/index.html). It
 - Build roads, homes, factories, power plants, barracks, and turrets around a headquarters
 - Cash, population, steel production, power supply and demand, and automatic tank production
 - RTS mode with tank selection, visible move routes, and automatic replanning around buildings
-- Five enemy raid waves, automatic turret fire, unit combat, and city health; raids route around obstacles and can breach walls
+- Five sequential raid waves, powered defenses, victory/defeat, and a fresh-city restart; raids route around obstacles and can breach walls
 - Save/load JSON that preserves city layout, economy, units, and wave progress
 - Imports the earlier version 1 browser JSON layout; new saves use schema version 2
 
@@ -25,12 +25,13 @@ The browser mockup remains at [`prototype/index.html`](prototype/index.html). It
 - **Tab** switches between City Builder and RTS modes
 - In RTS mode, left-click a friendly tank and right-click an open tile to give it a move order
 - **Space** deploys a tank from a barracks if resources allow
-- **Start Raid** begins the next wave immediately; otherwise waves arrive every 45 seconds
+- **Start Raid** begins the first wave when you are ready. Each clear before the finale awards $80 and 25 steel and opens a 20-second rebuild window. Press **Start Raid** during that window to advance early.
+- **New City** asks before resetting the layout and campaign
 - **R**, **1–5**, and **X** select road, homes, factory, power, barracks, turret, and bulldoze tools
 
 ## Shared city file
 
-Schema version 2 contains `cityId`, `name`, `width`, `height`, `roads`, `buildings`, `units`, `resources`, and `wave`. Coordinates and object state are serialized independently of rendering, so a future 3D renderer can read the same city model.
+Schema version 2 contains `cityId`, `name`, `width`, `height`, `roads`, `buildings`, `units`, `resources`, and `wave`. New saves optionally include a `siege` object tracking how many waves are cleared, rebuild time, and the economy tick count. Old v2 saves and v1 browser layouts still load. Coordinates and object state are serialized independently of rendering, so a future 3D renderer can read the same city model.
 
 ## Checks
 
@@ -38,10 +39,11 @@ Run the headless navigation regression suite from the repository root:
 
 ```sh
 godot --headless --path . --script res://tests/test_navigation.gd
+godot --headless --path . --script res://tests/test_siege.gd
 ```
 
 Routing uses four-directional grid movement. Buildings block movement; roads and empty tiles are traversable. Units do not block each other. Routes are recalculated as buildings are placed or demolished. The shared save format is unchanged.
 
 ## Next milestones
 
-Expand deterministic simulation tests and add resource/territory nodes; then add 3D rendering against the same city data. The browser isometric view is still a visual mockup, not a full 3D renderer. Flight mode remains a later expansion.
+Tune early-game pacing against collected playtimes, then add a capturable industrial site with a defended supply route to make placement and movement matter. Add 3D rendering only once the shared map format and 2D loop are stable. The browser isometric view is still a visual mockup, not a full 3D renderer. Flight mode remains a later expansion.

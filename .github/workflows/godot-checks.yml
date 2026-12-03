@@ -28,3 +28,6 @@ jobs:
 
       - name: Test RTS navigation
         run: timeout 60s godot --headless --path . --script res://tests/test_navigation.gd
+
+      - name: Test build-to-defense campaign
+        run: timeout 60s godot --headless --path . --script res://tests/test_siege.gd

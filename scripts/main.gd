@@ -6,6 +6,10 @@ const DEFAULT_WIDTH := 32
 const DEFAULT_HEIGHT := 20
 const CARDINALS := [Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i.UP]
 const NO_CELL := Vector2i(-1, -1)
+const MAX_WAVES := 5
+const REBUILD_SECONDS := 20.0
+const INITIAL_RESOURCES := {"cash": 900.0, "steel": 120.0, "population": 35, "city_hp": 100.0}
+const BRIEFING := "Build a power plant and factory, then prepare defenses and start Wave 1."
 const BUILDING_COLORS := {
 	"hq": Color("d9bd78"), "residential": Color("73af80"),
 	"industrial": Color("bd805e"), "civic": Color("d9bd78"), "power": Color("7191bd"),
@@ -29,7 +33,7 @@ var units: Array[Dictionary] = []
 var mode := "build"
 var selected_tool := "residential"
 var selected_unit_id := -1
-var resources := {"cash": 900.0, "steel": 120.0, "population": 35, "city_hp": 100.0}
+var resources := INITIAL_RESOURCES.duplicate()
 var city_id := "cityfront-demo"
 var city_name := "New City"
 var tick_accumulator := 0.0
@@ -37,12 +41,16 @@ var barracks_accumulator := 0.0
 var wave_accumulator := 0.0
 var wave := 0
 var game_over := false
-var message := "Build a power plant and factory to start production."
+var waves_cleared := 0
+var economy_ticks := 0
+var message := BRIEFING
 var rng := RandomNumberGenerator.new()
 var file_dialog: FileDialog
 var status_label: Label
 var resource_label: Label
 var mode_button: Button
+var raid_button: Button
+var new_city_dialog: ConfirmationDialog
 var buttons: Dictionary = {}
 var unit_id_counter := 1
 var navigation := AStarGrid2D.new()
@@ -52,35 +60,80 @@ var navigation_revision := 0
 
 func _ready() -> void:
 	rng.randomize()
-	city_id = "cityfront-%d" % int(Time.get_unix_time_from_system())
 	_build_ui()
+	_reset_city()
+
+
+func _reset_city() -> void:
+	_clear_session()
+	map_width = DEFAULT_WIDTH
+	map_height = DEFAULT_HEIGHT
+	city_id = "cityfront-%d" % int(Time.get_unix_time_from_system())
+	city_name = "New City"
 	_add_building(Vector2i(7, 8), "hq", false)
 	_add_building(Vector2i(8, 8), "residential", false)
 	roads[_key(Vector2i(9, 8))] = true
-	set_process(true)
+	message = BRIEFING
+	_refresh_hud()
 	queue_redraw()
+
+
+func _clear_session() -> void:
+	roads.clear()
+	buildings.clear()
+	units.clear()
+	resources = INITIAL_RESOURCES.duplicate()
+	mode = "build"
+	selected_tool = "residential"
+	selected_unit_id = -1
+	unit_id_counter = 1
+	navigation_dirty = true
+	tick_accumulator = 0.0
+	barracks_accumulator = 0.0
+	wave_accumulator = 0.0
+	wave = 0
+	waves_cleared = 0
+	economy_ticks = 0
+	game_over = false
+	if is_instance_valid(mode_button):
+		mode_button.text = "RTS Mode"
+	for kind in buttons:
+		buttons[kind].button_pressed = kind == selected_tool
 
 
 func _process(delta: float) -> void:
 	if game_over:
 		return
 	tick_accumulator += delta
-	barracks_accumulator += delta
-	wave_accumulator += delta
-	if tick_accumulator >= 1.0:
+	barracks_accumulator = minf(8.0, barracks_accumulator + delta)
+	while tick_accumulator >= 1.0:
 		tick_accumulator -= 1.0
 		_economy_tick()
 	if barracks_accumulator >= 8.0:
 		_production_tick()
-	if wave_accumulator >= 45.0 and wave < 5:
-		_start_wave()
+	if wave > 0 and wave == waves_cleared and wave < MAX_WAVES:
+		wave_accumulator += delta
+		if wave_accumulator >= REBUILD_SECONDS:
+			_start_wave()
 	_update_units(delta)
-	_update_turrets(delta)
-	if wave >= 5 and _count_team("enemy") == 0:
-		message = "City defended. Five waves repelled."
-		game_over = true
+	if not game_over:
+		_update_turrets(delta)
+		if wave > waves_cleared and _count_team("enemy") == 0:
+			_clear_wave()
 	_refresh_hud()
 	queue_redraw()
+
+
+func _clear_wave() -> void:
+	waves_cleared = wave
+	wave_accumulator = 0.0
+	if waves_cleared == MAX_WAVES:
+		message = "City defended. Five waves repelled."
+		game_over = true
+	else:
+		resources["cash"] = float(resources["cash"]) + 80.0
+		resources["steel"] = float(resources["steel"]) + 25.0
+		message = "Wave %d cleared. +$80 and +25 steel to rebuild." % wave
 
 
 func _draw() -> void:
@@ -160,7 +213,9 @@ func _build_ui() -> void:
 	top.add_child(mode_button)
 	top.add_child(_button("Save City", func(): _open_file_dialog(true)))
 	top.add_child(_button("Load City", func(): _open_file_dialog(false)))
-	top.add_child(_button("Start Raid", func(): _start_wave()))
+	raid_button = _button("Start Raid", _start_wave)
+	top.add_child(raid_button)
+	top.add_child(_button("New City", func(): new_city_dialog.popup_centered()))
 	resource_label = Label.new()
 	resource_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(resource_label)
@@ -183,6 +238,12 @@ func _build_ui() -> void:
 	file_dialog.add_filter("*.json", "City layout JSON")
 	file_dialog.file_selected.connect(_on_file_selected)
 	layer.add_child(file_dialog)
+	new_city_dialog = ConfirmationDialog.new()
+	new_city_dialog.title = "Start a new city?"
+	new_city_dialog.dialog_text = "Unsaved progress in the current city will be lost."
+	new_city_dialog.ok_button_text = "Start New City"
+	new_city_dialog.confirmed.connect(_reset_city)
+	layer.add_child(new_city_dialog)
 	_refresh_hud()
 
 
@@ -194,6 +255,8 @@ func _button(label: String, callback: Callable) -> Button:
 
 
 func _toggle_mode() -> void:
+	if game_over:
+		return
 	mode = "battle" if mode == "build" else "build"
 	mode_button.text = "City Builder" if mode == "battle" else "RTS Mode"
 	message = "Select a friendly tank and right-click to move it." if mode == "battle" else "Build up the city and prepare for the next raid."
@@ -202,6 +265,8 @@ func _toggle_mode() -> void:
 
 
 func _select_tool(kind: String) -> void:
+	if game_over:
+		return
 	selected_tool = kind
 	for tool_kind in buttons.keys():
 		buttons[tool_kind].button_pressed = tool_kind == kind
@@ -210,6 +275,8 @@ func _select_tool(kind: String) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if game_over:
+		return
 	if event is InputEventMouseButton and event.pressed:
 		var cell := _mouse_to_cell(event.position)
 		if not _inside_map(cell):
@@ -235,10 +302,14 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _place(cell: Vector2i, kind: String) -> void:
+	if game_over or not _inside_map(cell):
+		return
 	if kind == "bulldoze":
 		_bulldoze(cell)
 		return
 	if kind == "road":
+		if roads.has(_key(cell)) or buildings.has(_key(cell)):
+			return
 		var road_cost: Dictionary = COSTS["road"]
 		if float(resources["cash"]) < road_cost["cash"]:
 			message = "Not enough cash for a road."
@@ -280,6 +351,8 @@ func _add_building(cell: Vector2i, kind: String, show_message: bool) -> void:
 
 func _bulldoze(cell: Vector2i) -> void:
 	var key := _key(cell)
+	if game_over or str(buildings.get(key, {}).get("kind", "")) == "hq":
+		return
 	var changed := roads.erase(key)
 	if buildings.erase(key):
 		changed = true
@@ -289,23 +362,30 @@ func _bulldoze(cell: Vector2i) -> void:
 	queue_redraw()
 
 
+func _power_supply() -> int:
+	return _count_buildings("power") * 12
+
+
+func _power_demand() -> int:
+	return _count_buildings("industrial") * 3 + _count_buildings("barracks") * 2 + _count_buildings("turret")
+
+
 func _economy_tick() -> void:
+	economy_ticks += 1
 	var houses := _count_buildings("residential")
 	var plants := _count_buildings("power")
 	var factories := _count_buildings("industrial")
 	var barracks := _count_buildings("barracks")
 	var turrets := _count_buildings("turret")
-	var power_supply := plants * 12
-	var power_demand := factories * 3 + barracks * 2 + turrets
-	var powered := power_supply >= power_demand
+	var powered := _power_supply() >= _power_demand()
 	var capacity := 35 + houses * 12
-	if houses > 0 and int(resources["population"]) < capacity and int(Time.get_ticks_msec() / 1000) % 8 == 0:
+	if houses > 0 and int(resources["population"]) < capacity and economy_ticks % 8 == 0:
 		resources["population"] = int(resources["population"]) + 1
 	var population := int(resources["population"])
 	resources["cash"] = float(resources["cash"]) + population * 0.4 - plants * 2.0 - factories * 1.0 - barracks * 1.0 - turrets * 0.5
 	if powered and factories > 0 and population >= 10:
 		resources["steel"] = float(resources["steel"]) + factories * 2.0
-	if not powered and power_demand > 0:
+	if not powered:
 		message = "Power shortfall: build another power plant."
 	_refresh_hud()
 
@@ -313,9 +393,7 @@ func _economy_tick() -> void:
 func _production_tick() -> void:
 	if _count_buildings("barracks") == 0 or barracks_accumulator < 8.0:
 		return
-	var supply := _count_buildings("power") * 12
-	var demand := _count_buildings("industrial") * 3 + _count_buildings("barracks") * 2 + _count_buildings("turret")
-	if supply < demand:
+	if _power_supply() < _power_demand():
 		barracks_accumulator = 7.0
 		return
 	var exit := _barracks_exit()
@@ -332,7 +410,7 @@ func _production_tick() -> void:
 
 
 func _start_wave() -> void:
-	if wave >= 5 or game_over:
+	if wave >= MAX_WAVES or game_over or wave != waves_cleared or _count_team("enemy") > 0:
 		return
 	wave += 1
 	wave_accumulator = 0.0
@@ -342,7 +420,7 @@ func _start_wave() -> void:
 		if rng.randi_range(0, 1) == 0:
 			edge = Vector2i(rng.randi_range(int(map_width / 2), map_width - 2), map_height)
 		_spawn_unit("enemy", _cell_center(edge), 45.0, 42.0, 70.0, 8.0)
-	message = "Raid wave %d of 5 incoming (%d attackers)." % [wave, count]
+	message = "Raid wave %d of %d incoming (%d attackers)." % [wave, MAX_WAVES, count]
 	_refresh_hud()
 
 
@@ -353,11 +431,15 @@ func _spawn_unit(team: String, position: Vector2, hp: float, speed: float, attac
 
 
 func _spawn_friendly() -> void:
+	if game_over:
+		return
 	var exit := _barracks_exit()
 	if _first_building("barracks") == "":
 		message = "Build barracks before spawning a tank."
 	elif exit == NO_CELL:
 		message = "The barracks exits are blocked."
+	elif _power_supply() < _power_demand():
+		message = "The barracks needs power."
 	elif float(resources["cash"]) < 90 or float(resources["steel"]) < 55 or int(resources["population"]) < 3:
 		message = "Tank requires $90, 55 steel and 3 population."
 	else:
@@ -404,6 +486,8 @@ func _update_units(delta: float) -> void:
 
 
 func _update_turrets(delta: float) -> void:
+	if _power_supply() < _power_demand():
+		return
 	for key in buildings.keys():
 		var building: Dictionary = buildings[key]
 		if building["kind"] != "turret":
@@ -415,7 +499,7 @@ func _update_turrets(delta: float) -> void:
 		var target: Dictionary = {}
 		var closest := 145.0
 		for unit in units:
-			if unit["team"] != "enemy":
+			if unit["team"] != "enemy" or float(unit["hp"]) <= 0.0:
 				continue
 			var d: float = turret_pos.distance_to(unit["position"])
 			if d < closest:
@@ -657,7 +741,10 @@ func _save_city(path: String) -> void:
 		"schemaVersion": 2, "cityId": city_id, "name": city_name,
 		"width": map_width, "height": map_height, "roads": road_data,
 		"buildings": building_data, "units": unit_data,
-		"resources": resources, "wave": wave
+		"resources": resources, "wave": wave, "siege": {
+			"wavesCleared": waves_cleared, "rebuildElapsed": wave_accumulator,
+			"economyTicks": economy_ticks
+		}
 	}
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
@@ -680,15 +767,11 @@ func _load_city(path: String) -> void:
 		_refresh_hud()
 		return
 	var data: Dictionary = parsed
+	_clear_session()
 	map_width = clampi(int(data.get("width", DEFAULT_WIDTH)), 8, 96)
 	map_height = clampi(int(data.get("height", DEFAULT_HEIGHT)), 8, 96)
-	navigation_dirty = true
-	selected_unit_id = -1
 	city_id = str(data.get("cityId", "cityfront-import"))
 	city_name = str(data.get("name", "Imported City"))
-	roads.clear()
-	buildings.clear()
-	units.clear()
 	if int(data["schemaVersion"]) == 1:
 		for tile in data.get("tiles", []):
 			var pos := Vector2i(int(tile.get("x", -1)), int(tile.get("y", -1)))
@@ -709,22 +792,63 @@ func _load_city(path: String) -> void:
 			var bkind := str(building.get("kind", ""))
 			if _inside_map(bpos) and BUILDING_COLORS.has(bkind):
 				buildings[_key(bpos)] = building
-		resources = data.get("resources", {"cash": 900.0, "steel": 120.0, "population": 35, "city_hp": 100.0})
-		wave = int(data.get("wave", 0))
+		var saved_resources = data.get("resources", {})
+		if saved_resources is Dictionary:
+			for resource in INITIAL_RESOURCES:
+				if typeof(saved_resources.get(resource)) in [TYPE_FLOAT, TYPE_INT]:
+					resources[resource] = saved_resources[resource]
+		wave = clampi(int(data.get("wave", 0)), 0, MAX_WAVES)
 		for unit_data in data.get("units", []):
 			var team := str(unit_data.get("team", "blue"))
 			var hp := float(unit_data.get("hp", 45.0))
 			_spawn_unit(team, Vector2(float(unit_data.get("x", 0)), float(unit_data.get("y", 0))), hp, 58.0 if team == "blue" else 42.0, 115.0 if team == "blue" else 70.0, 13.0 if team == "blue" else 8.0)
+		var legacy_cleared := wave if _count_team("enemy") == 0 else maxi(0, wave - 1)
+		var siege = data.get("siege", {})
+		if not siege is Dictionary:
+			siege = {}
+		waves_cleared = clampi(int(siege.get("wavesCleared", legacy_cleared)), 0, wave)
+		wave_accumulator = clampf(float(siege.get("rebuildElapsed", 0.0)), 0.0, REBUILD_SECONDS)
+		economy_ticks = maxi(0, int(siege.get("economyTicks", 0)))
+	_ensure_headquarters()
 	message = "Loaded city layout: %s" % city_name
+	if float(resources["city_hp"]) <= 0.0:
+		resources["city_hp"] = 0.0
+		game_over = true
+		message = "The city has fallen."
+	elif waves_cleared == MAX_WAVES:
+		game_over = true
+		message = "City defended. Five waves repelled."
 	_refresh_hud()
 	queue_redraw()
 
 
 func _refresh_hud() -> void:
+	if is_instance_valid(raid_button):
+		raid_button.disabled = game_over or wave != waves_cleared or _count_team("enemy") > 0
+		raid_button.text = "Raid active" if wave > waves_cleared and not game_over else "Start Raid"
 	if is_instance_valid(resource_label):
-		resource_label.text = "Cash $%d   Steel %d   Population %d   Power %d/%d   City HP %d   Wave %d/5" % [int(resources["cash"]), int(resources["steel"]), int(resources["population"]), _count_buildings("power") * 12, _count_buildings("industrial") * 3 + _count_buildings("barracks") * 2 + _count_buildings("turret"), int(resources["city_hp"]), wave]
+		resource_label.text = "$%d  Steel %d  Pop %d  Power %d/%d  HP %d  Wave %d/%d" % [int(resources["cash"]), int(resources["steel"]), int(resources["population"]), _power_supply(), _power_demand(), int(resources["city_hp"]), wave, MAX_WAVES]
 	if is_instance_valid(status_label):
 		status_label.text = message
+		if not game_over and wave > 0 and wave == waves_cleared:
+			status_label.text += "  Next raid in %ds." % ceili(REBUILD_SECONDS - wave_accumulator)
+
+
+func _ensure_headquarters() -> void:
+	if _count_buildings("hq") > 0:
+		return
+	var preferred := Vector2i(mini(7, map_width - 1), mini(8, map_height - 1))
+	if _can_enter(preferred):
+		_add_building(preferred, "hq", false)
+		return
+	for y in range(map_height):
+		for x in range(map_width):
+			var cell := Vector2i(x, y)
+			if _can_enter(cell):
+				_add_building(cell, "hq", false)
+				return
+	# A completely full legacy layout still needs a defendable objective.
+	_add_building(preferred, "hq", false)
 
 
 func _mouse_to_cell(point: Vector2) -> Vector2i:
